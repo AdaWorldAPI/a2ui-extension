@@ -1,0 +1,290 @@
+syntax = "proto3";
+
+package a2ui;
+
+// ═══════════════════════════════════════════════════════════════════
+// A2UI — 64-bit Bidirectional Streaming Thin Client Protocol
+// ═══════════════════════════════════════════════════════════════════
+//
+// Frame layout (uint64):
+//   ┌──────────────────────┬──────────────────────┐
+//   │  bits 63..32 (high)  │  bits 31..0 (low)    │
+//   │  32 UI BUTTONS       │  32 UI BEHAVIORS     │
+//   │  (user → server)     │  (server → client)   │
+//   └──────────────────────┴──────────────────────┘
+//
+// Upstream (client → server):  buttons pressed as bitmask
+// Downstream (server → client): behaviors to execute as bitmask
+//
+// CAM integration: frames are content-addressable via dragonfly
+// 48-bit fingerprint. The 64-bit frame IS the address.
+//
+// Caster mode: same stream carries remote desktop frames
+// by setting BEHAVIOR_CASTER_FRAME and packing pixel deltas
+// into the payload envelope.
+// ═══════════════════════════════════════════════════════════════════
+
+// ─── Core Bidirectional Stream ───────────────────────────────────
+
+service A2UI {
+  // Primary: bidirectional 64-bit frame stream
+  rpc Stream(stream A2UIFrame) returns (stream A2UIFrame);
+  
+  // Cypher envelope: query → rendered result
+  rpc CypherQuery(CypherRequest) returns (stream CypherEnvelope);
+  
+  // Caster: remote desktop over same protocol
+  rpc Cast(stream CasterFrame) returns (stream CasterFrame);
+  
+  // Handshake: negotiate capabilities
+  rpc Handshake(ClientCapabilities) returns (ServerCapabilities);
+}
+
+// ─── 64-bit Frame ────────────────────────────────────────────────
+
+message A2UIFrame {
+  // The 64-bit packed frame
+  // High 32: buttons (input)  |  Low 32: behaviors (output)
+  uint64 frame = 1;
+  
+  // Monotonic sequence for ordering
+  uint64 seq = 2;
+  
+  // Optional payload (for envelopes that need more than 64 bits)
+  oneof payload {
+    CypherEnvelope cypher = 3;
+    CasterFrame caster = 4;
+    CAMAddress cam = 5;
+    bytes raw = 6;
+  }
+  
+  // Timestamp (microseconds since epoch)
+  uint64 ts = 7;
+}
+
+// ─── 32 UI Buttons (bits 63..32) ─────────────────────────────────
+// User input actions - each is a single bit
+//
+// bit 63: BTN_EXEC         — execute / confirm / enter
+// bit 62: BTN_CANCEL       — cancel / escape / back
+// bit 61: BTN_NAV_UP       — navigate up / scroll up
+// bit 60: BTN_NAV_DOWN     — navigate down / scroll down
+// bit 59: BTN_NAV_LEFT     — navigate left
+// bit 58: BTN_NAV_RIGHT    — navigate right
+// bit 57: BTN_SELECT       — select / toggle
+// bit 56: BTN_CONTEXT      — context menu / right-click
+// bit 55: BTN_ZOOM_IN      — zoom in / expand
+// bit 54: BTN_ZOOM_OUT     — zoom out / collapse
+// bit 53: BTN_FILTER       — apply filter
+// bit 52: BTN_SEARCH       — open search
+// bit 51: BTN_REFRESH       — refresh data
+// bit 50: BTN_PIN          — pin / bookmark
+// bit 49: BTN_SHARE        — share / export
+// bit 48: BTN_EDIT         — enter edit mode
+// bit 47: BTN_DELETE       — delete selected
+// bit 46: BTN_CREATE       — create new
+// bit 45: BTN_UNDO         — undo
+// bit 44: BTN_REDO         — redo
+// bit 43: BTN_COPY         — copy to clipboard
+// bit 42: BTN_PASTE        — paste from clipboard
+// bit 41: BTN_LINK         — create link / relationship
+// bit 40: BTN_UNLINK       — remove link / relationship
+// bit 39: BTN_GROUP        — group selected
+// bit 38: BTN_UNGROUP      — ungroup
+// bit 37: BTN_LAYOUT       — cycle layout mode
+// bit 36: BTN_FULLSCREEN   — toggle fullscreen
+// bit 35: BTN_CAST_START   — start caster mode
+// bit 34: BTN_CAST_STOP    — stop caster mode
+// bit 33: BTN_VOICE        — voice input toggle
+// bit 32: BTN_META         — meta/modifier (shift-like)
+
+// ─── 32 UI Behaviors (bits 31..0) ────────────────────────────────
+// Renderer state/responses - each is a single bit
+//
+// bit 31: BHV_RENDER_GRAPH     — render as force-directed graph
+// bit 30: BHV_RENDER_TABLE     — render as table/grid
+// bit 29: BHV_RENDER_TREE      — render as tree/hierarchy
+// bit 28: BHV_RENDER_TIMELINE  — render as timeline
+// bit 27: BHV_RENDER_MAP       — render as geo map
+// bit 26: BHV_RENDER_CUSTOM    — render via custom directive
+// bit 25: BHV_ANIMATE          — enable animation
+// bit 24: BHV_HIGHLIGHT        — highlight selected elements
+// bit 23: BHV_DIM_OTHERS       — dim non-selected
+// bit 22: BHV_EXPAND           — expand selected node
+// bit 21: BHV_COLLAPSE         — collapse selected node
+// bit 20: BHV_TOAST            — show toast notification
+// bit 19: BHV_MODAL            — show modal dialog
+// bit 18: BHV_SIDEBAR          — toggle sidebar
+// bit 17: BHV_TOOLTIP          — show tooltip
+// bit 16: BHV_LOADING          — show loading state
+// bit 15: BHV_ERROR            — show error state
+// bit 14: BHV_SUCCESS          — show success state
+// bit 13: BHV_BADGE            — show badge/count
+// bit 12: BHV_SCROLL_TO        — scroll to element
+// bit 11: BHV_FOCUS            — focus element
+// bit 10: BHV_BLUR             — blur/unfocus
+// bit  9: BHV_RESIZE           — resize viewport
+// bit  8: BHV_THEME_SWAP       — swap theme (light/dark)
+// bit  7: BHV_LAYOUT_SHIFT     — layout recalculation
+// bit  6: BHV_DATA_READY       — data payload attached
+// bit  5: BHV_STREAM_START     — stream beginning
+// bit  4: BHV_STREAM_END       — stream ending
+// bit  3: BHV_CASTER_FRAME     — caster pixel data in payload
+// bit  2: BHV_CAM_HIT          — CAM address match found
+// bit  1: BHV_HEARTBEAT        — keepalive
+// bit  0: BHV_ACK              — acknowledge last frame
+
+// ─── Cypher Envelope ─────────────────────────────────────────────
+
+message CypherRequest {
+  string cypher = 1;
+  map<string, string> params = 2;
+  RenderHint hint = 3;
+  string database = 4;  // neo4j database name
+}
+
+message CypherEnvelope {
+  repeated CypherNode nodes = 1;
+  repeated CypherEdge edges = 2;
+  repeated CypherRow rows = 3;    // for tabular results
+  RenderHint hint = 4;
+  map<string, string> meta = 5;   // opacity, phase, qualia markers
+  uint64 cam_fingerprint = 6;     // 48-bit dragonfly fingerprint (padded to 64)
+}
+
+message CypherNode {
+  int64 id = 1;
+  repeated string labels = 2;
+  map<string, string> properties = 3;
+  // Behavioral science fields from aiwar model
+  string receptor = 4;
+  string mcclelland_stage = 5;
+  string rubicon_phase = 6;
+  string qualia_mask = 7;
+  float exposure_level = 8;
+  string node_function = 9;
+}
+
+message CypherEdge {
+  int64 id = 1;
+  string type = 2;
+  int64 start_node = 3;
+  int64 end_node = 4;
+  map<string, string> properties = 5;
+  // Functional edge properties from aiwar model
+  string edge_function = 6;
+  string leverage_direction = 7;
+  string flow_type = 8;
+  float opacity = 9;           // 0-5 scale
+  string phase = 10;           // ENABLING → LOCKED → WEAPONIZED
+  string motive = 11;
+}
+
+message CypherRow {
+  map<string, CypherValue> columns = 1;
+}
+
+message CypherValue {
+  oneof value {
+    string string_val = 1;
+    int64 int_val = 2;
+    double float_val = 3;
+    bool bool_val = 4;
+    CypherNode node_val = 5;
+    CypherEdge edge_val = 6;
+  }
+}
+
+enum RenderHint {
+  RENDER_AUTO = 0;
+  RENDER_GRAPH = 1;
+  RENDER_TABLE = 2;
+  RENDER_TREE = 3;
+  RENDER_TIMELINE = 4;
+  RENDER_MAP = 5;
+  RENDER_FORCE = 6;       // force-directed (D3)
+  RENDER_RADIAL = 7;      // radial tree
+  RENDER_SANKEY = 8;      // flow diagram
+  RENDER_HEATMAP = 9;     // matrix heatmap
+}
+
+// ─── CAM (Content Addressable Memory) ────────────────────────────
+
+message CAMAddress {
+  // 48-bit fingerprint from dragonfly (stored in uint64)
+  uint64 fingerprint = 1;
+  
+  // Optional full 10K vector (1250 bytes packed)
+  bytes vector_10k = 2;
+  
+  // Semantic label
+  string label = 3;
+  
+  // Hamming distance threshold for lookup
+  uint32 threshold = 4;
+}
+
+// ─── Caster (Remote Desktop over A2UI) ───────────────────────────
+
+message CasterFrame {
+  CasterMode mode = 1;
+  
+  // Pixel delta encoding (only changed regions)
+  repeated DirtyRect rects = 2;
+  
+  // Full frame (for keyframes)
+  bytes rgba = 3;
+  
+  uint32 width = 4;
+  uint32 height = 5;
+  uint64 seq = 6;
+  
+  // Input events (mouse/keyboard packed into frame bits)
+  uint64 input_frame = 7;  // same 64-bit layout as A2UIFrame
+  
+  // Compression
+  CasterCodec codec = 8;
+}
+
+message DirtyRect {
+  uint32 x = 1;
+  uint32 y = 2;
+  uint32 w = 3;
+  uint32 h = 4;
+  bytes pixels = 5;  // compressed pixel data for this rect
+}
+
+enum CasterMode {
+  CASTER_IDLE = 0;
+  CASTER_KEYFRAME = 1;    // full frame
+  CASTER_DELTA = 2;       // dirty rects only
+  CASTER_CURSOR_ONLY = 3; // just cursor position
+  CASTER_AUDIO = 4;       // audio stream frame
+}
+
+enum CasterCodec {
+  CODEC_RAW = 0;
+  CODEC_ZSTD = 1;
+  CODEC_LZ4 = 2;
+  CODEC_WEBP = 3;
+}
+
+// ─── Handshake ───────────────────────────────────────────────────
+
+message ClientCapabilities {
+  uint32 version = 1;
+  bool supports_caster = 2;
+  bool supports_cam = 3;
+  repeated RenderHint supported_renders = 4;
+  uint32 max_fps = 5;
+  uint32 viewport_width = 6;
+  uint32 viewport_height = 7;
+}
+
+message ServerCapabilities {
+  uint32 version = 1;
+  bool caster_available = 2;
+  bool cam_available = 3;
+  repeated string databases = 4;   // available Neo4j databases
+  uint64 session_id = 5;
+}
